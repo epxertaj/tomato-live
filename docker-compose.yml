@@ -1,0 +1,113 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: tomato-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tomato}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tomato}
+      POSTGRES_DB: ${POSTGRES_DB:-tomato_live}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tomato} -d ${POSTGRES_DB:-tomato_live}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: tomato-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      target: runtime
+    command: ["sh", "-c", "node dist/db/migrate.js && node dist/db/seed.js"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-tomato}:${POSTGRES_PASSWORD:-tomato}@postgres:5432/${POSTGRES_DB:-tomato_live}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@tomato.local}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-change-me-local-admin}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: runtime
+    container_name: tomato-api
+    command: ["node", "dist/server.js"]
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-tomato}:${POSTGRES_PASSWORD:-tomato}@postgres:5432/${POSTGRES_DB:-tomato_live}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me-in-production-32bytes}
+      JWT_ISSUER: ${JWT_ISSUER:-tomato-live}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      EVAL_ACTORS_ENABLED: ${EVAL_ACTORS_ENABLED:-false}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-1200}
+      RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-1 minute}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    container_name: tomato-worker
+    command: ["node", "dist/worker/index.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-tomato}:${POSTGRES_PASSWORD:-tomato}@postgres:5432/${POSTGRES_DB:-tomato_live}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me-in-production-32bytes}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      DISPATCH_RADIUS_METERS: ${DISPATCH_RADIUS_METERS:-5000}
+      OFFER_EXPIRY_SEC: ${OFFER_EXPIRY_SEC:-30}
+      RIDER_ONLINE_WINDOW_SEC: ${RIDER_ONLINE_WINDOW_SEC:-60}
+      DISPATCH_BATCH_MAX_ORDERS: ${DISPATCH_BATCH_MAX_ORDERS:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,50 @@
+{
+  "name": "tomato-live",
+  "version": "1.0.0",
+  "description": "Production-minded food-order dispatch and live-tracking backend with Fastify, PostgreSQL/PostGIS, Redis, and BullMQ.",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/server.ts",
+    "dev:worker": "tsx watch src/worker/index.ts",
+    "start": "node dist/server.js",
+    "worker": "node dist/worker/index.js",
+    "migrate": "node dist/db/migrate.js",
+    "migrate:dev": "tsx src/db/migrate.ts",
+    "seed": "node dist/db/seed.js",
+    "seed:dev": "tsx src/db/seed.ts",
+    "simulator": "tsx scripts/simulator.ts",
+    "webhook:example": "tsx scripts/webhook-example.ts",
+    "test": "node --import tsx --test tests/unit/*.test.ts",
+    "test:integration": "node --import tsx --test tests/integration/*.test.ts",
+    "test:all": "node --import tsx --test tests/unit/*.test.ts tests/integration/*.test.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@fastify/helmet": "^13.0.0",
+    "@fastify/rate-limit": "^10.2.0",
+    "@fastify/swagger": "^9.4.0",
+    "@fastify/swagger-ui": "^5.2.0",
+    "bcryptjs": "^3.0.2",
+    "bullmq": "^5.49.0",
+    "dotenv": "^16.5.0",
+    "fastify": "^5.3.0",
+    "ioredis": "^5.6.0",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.14.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/jsonwebtoken": "^9.0.9",
+    "@types/node": "^22.13.10",
+    "@types/pg": "^8.11.11",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
