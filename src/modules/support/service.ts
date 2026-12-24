@@ -69,15 +69,35 @@ const TOOLS = [
 
 type SupportFocus = "location" | "delay" | "both";
 
+function parseSupportFocus(content: string): SupportFocus | null {
+  const cleaned = content.trim().replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "").trim();
+  const word = cleaned.toLowerCase();
+  if (word === "location" || word === "delay" || word === "both") return word;
+  try {
+    const parsed = JSON.parse(cleaned) as { focus?: unknown } | null;
+    return parsed?.focus === "location" || parsed?.focus === "delay" || parsed?.focus === "both"
+      ? parsed.focus
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function generateModelFocus(question: string, orderId: string): Promise<SupportFocus | null> {
   const gemini = Boolean(env.GEMINI_API_KEY);
   const apiKey = gemini ? env.GEMINI_API_KEY : env.OPENAI_API_KEY;
-  if (!apiKey) return null;
   const baseUrl = gemini
     ? "https://generativelanguage.googleapis.com/v1beta/openai"
     : env.OPENAI_BASE_URL.replace(/\/$/, "");
   const model = gemini ? env.GEMINI_MODEL : env.OPENAI_MODEL;
   const usedTools = new Set<string>();
+  const reportFallback = (reason: string, status?: number) => {
+    console.warn("Support model fallback", { provider: gemini ? "gemini" : "openai", reason, status });
+  };
+  if (!apiKey) {
+    reportFallback("not_configured");
+    return null;
+  }
 
   const messages: ModelMessage[] = [
     {
@@ -102,11 +122,17 @@ async function generateModelFocus(question: string, orderId: string): Promise<Su
         }),
         signal: AbortSignal.timeout(gemini ? 12000 : 8000)
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        reportFallback("http_error", response.status);
+        return null;
+      }
 
       const json = (await response.json()) as { choices?: Array<{ message?: ModelMessage }> };
       const message = json.choices?.[0]?.message;
-      if (!message) return null;
+      if (!message) {
+        reportFallback("empty_response");
+        return null;
+      }
 
       if (!message.tool_calls?.length) {
         if (!usedTools.has("get_order_snapshot") || !usedTools.has("classify_delay")) {
@@ -115,10 +141,9 @@ async function generateModelFocus(question: string, orderId: string): Promise<Su
         }
         const content = message.content?.trim();
         if (!content) return null;
-        const parsed = JSON.parse(content) as { focus?: unknown };
-        return parsed.focus === "location" || parsed.focus === "delay" || parsed.focus === "both"
-          ? parsed.focus
-          : null;
+        const focus = parseSupportFocus(content);
+        if (!focus) reportFallback("invalid_focus");
+        return focus;
       }
 
       messages.push(message);
@@ -135,8 +160,10 @@ async function generateModelFocus(question: string, orderId: string): Promise<Su
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
       }
     }
+    reportFallback("tool_calls_incomplete");
     return null;
   } catch {
+    reportFallback("request_failed");
     return null;
   }
 }
