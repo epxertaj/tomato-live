@@ -22,15 +22,15 @@ PostgreSQL + PostGIS ◄── Transactional Outbox Relay ◄── BullMQ Queue
                                                      Dispatch Worker
 ```
 
-### Bonus implemented in the live path
-- **Route batching**: When a `READY` order is dispatched, the dispatch query prioritizes an eligible online rider who already holds an active `READY` order at the **same restaurant** (within `DISPATCH_BATCH_MAX_DETOUR_METERS`) and still has capacity (`< DISPATCH_BATCH_MAX_ORDERS`, default 2). Both orders share a `batch_id` while enforcing every uniqueness and capacity invariant in PostgreSQL.
-- **Per-IP rate limiting**: Configured via `@fastify/rate-limit` (exempts `/health`, `/ready`, `/docs`).
+### Bonus implemented
+- **Route batching**: a rider already holding a `READY` order from the same restaurant (with a nearby drop) is preferred if at most 300 m farther than the nearest rider.
+- **Rate limiting**: per authenticated actor, per IP for anonymous requests (default 1200/min).
 
 ---
 
 ## Quick Start (Docker Compose)
 
-1. Copy the environment example:
+1. Copy the environment example, then set `JWT_SECRET` and `BOOTSTRAP_ADMIN_PASSWORD`:
    ```bash
    cp .env.example .env
    ```
@@ -54,7 +54,7 @@ Running `npm run seed` (or `migrate` in Compose) idempotently seeds:
 
 | Role | Email | Password / Source | Fixed ID |
 | --- | --- | --- | --- |
-| `admin` | `BOOTSTRAP_ADMIN_EMAIL` (`admin@tomato.local`) | `BOOTSTRAP_ADMIN_PASSWORD` (`change-me-local-admin`) | `00000000-0000-4000-8000-000000000001` |
+| `admin` | `BOOTSTRAP_ADMIN_EMAIL` (`admin@tomato.local`) | `BOOTSTRAP_ADMIN_PASSWORD` (required in production) | `00000000-0000-4000-8000-000000000001` |
 | `restaurant` | `kitchen@tomato.local` | `demo-pass-1234` | Restaurant: `10000000-0000-4000-8000-000000000001` |
 | `customer` | `customer@tomato.local` | `demo-pass-1234` | `00000000-0000-4000-8000-000000000003` |
 | `rider` | `rider@tomato.local` | `demo-pass-1234` | Rider: `30000000-0000-4000-8000-000000000001` |
@@ -109,6 +109,8 @@ All errors return a single envelope:
 | `POST /api/riders/:id/offers/:offerId/decline` | Own `rider` | Declines active offer, releases capacity, and triggers next nearest rider |
 | `GET /api/orders/:id/track` | Owner / assigned rider / `admin` | Authenticated SSE stream (supports `Authorization: Bearer` or `?token=`) |
 | `POST /api/payments/webhook` | HMAC-signed | Exact raw body HMAC-SHA256 verification (`PAYMENT_WEBHOOK_SECRET`) |
+| `GET /api/restaurants/:id/menu` | Public | Menu item IDs for ordering |
+| `GET /api/ops/delays` | `admin` | Delay reason per active order |
 | `POST /api/support/ask` | Authorized actor | Grounded tool-based answers (`get_order_snapshot`, `classify_delay`) |
 | `POST /api/eval/actors` | Gated | Disabled unless `EVAL_ACTORS_ENABLED=true`. Exact response shape with no extra top-level fields. |
 | `GET /health` | Public | Liveness probe |
@@ -155,25 +157,21 @@ npm run webhook:example -- <ORDER_ID> <AMOUNT> <EVENT_ID>
 
 ---
 
-## Bounded Location Storage & Scaling
+## Location Storage
 
-- `rider_locations` stores **at most one row per rider** (`rider_id PRIMARY KEY`), updated via atomic `INSERT ... ON CONFLICT (rider_id) DO UPDATE`.
-- No unbounded ping history table is kept.
-- PostGIS `GEOGRAPHY(POINT, 4326)` column indexed with `GiST` enables sub-millisecond `ST_DWithin` / `ST_Distance` queries.
-- Riders are eligible for dispatch only when `is_active = TRUE`, `is_suspended = FALSE`, and `last_seen_at` is within `RIDER_ONLINE_WINDOW_SEC` (default `60s`). Riders silent longer than 60s are treated as offline.
+- `rider_locations` holds one row per rider, updated with an atomic upsert.
+- Location pings are pushed to subscribers through Redis and are not stored as history.
+- Riders silent for more than 60 s are excluded from dispatch.
 
 ---
 
-## Race-Safe Dispatch Strategy (Highest Priority)
+## Dispatch Safety
 
-Invariants are enforced **inside PostgreSQL transactions and constraints**, never only in memory or Redis locks:
-
-1. **One live offer per order**: partial unique index `uq_rider_offers_active_order ON rider_offers (order_id) WHERE status = 'OFFERED'`.
-2. **One active assignment per order**: partial unique index `uq_order_assignments_active_order ON order_assignments (order_id) WHERE status = 'ACTIVE'`.
-3. **Strict lock order**: every dispatch, accept, decline, status update, and expiry transaction locks the **`orders` row first**, then the **`riders` row** (`FOR UPDATE` / `FOR UPDATE SKIP LOCKED`), then the **`rider_offers` row**. This eliminates deadlocks.
-4. **Capacity reservation**: before creating an offer (30s expiry), the rider row is locked and capacity usage is computed as `COUNT(active assignments) + COUNT(unexpired live offers)`. An offer is inserted only if `used < capacity`.
-5. **Late acceptance**: accepting after `expires_at <= NOW()` marks the offer `EXPIRED`, commits that status (plus an outbox event to offer the next nearest eligible rider), and returns `409 OFFER_EXPIRED`.
-6. **Duplicate queue deliveries & backoff**: BullMQ jobs are safely idempotent. If no rider is eligible, the order stays `READY` and retries with bounded exponential backoff (`2s` base up to `30s` max). Subsequent rider location pings can also trigger immediate retries for nearby waiting `READY` orders.
+- Dispatchers are serialized with a transaction-scoped advisory lock; order and rider rows are locked before writing.
+- Partial unique indexes allow one live offer and one active assignment per order.
+- Capacity counts active assignments plus unexpired offers.
+- A late accept returns `409 OFFER_EXPIRED` and the order is offered again.
+- A 5 s sweep expires overdue offers and retries waiting orders, so a lost queue job does not strand an order.
 
 ---
 
@@ -193,7 +191,7 @@ Invariants are enforced **inside PostgreSQL transactions and constraints**, neve
 - `POST /api/support/ask` authorizes the caller **before** running internal tools:
   - `get_order_snapshot(order_id)`
   - `classify_delay(order_id)` → `payment`, `restaurant_prep`, `rider_search`, `rider_travel`, or `unknown` with timestamp evidence.
-- When `OPENAI_API_KEY` is configured, only the JSON tool outputs are passed to the model (temperature `0`).
+- When `OPENAI_API_KEY` is configured, the model calls those two tools itself; the order ID is bound server-side. An answer naming a different order status is discarded.
 - When `OPENAI_API_KEY` is unset (or the API call fails), a deterministic template answer is built from the exact same tool outputs (`mode: "deterministic_fallback"`).
 
 ---
@@ -201,26 +199,28 @@ Invariants are enforced **inside PostgreSQL transactions and constraints**, neve
 ## Testing & Simulator
 
 ```bash
-# Type check & compile
 npm run typecheck
-npm run build
-
-# Unit tests (no DB/Redis required)
-npm test
-
-# Integration & race-safety tests (requires running Postgres/PostGIS + Redis)
-npm run test:integration
-
-# Load simulator (200 orders, 100 moving riders; requires EVAL_ACTORS_ENABLED=true)
-npm run simulator
+npm test                  # unit
+npm run test:integration  # needs Postgres/PostGIS and Redis; skips or fails without them
+npm run simulator         # 200 orders, 100 moving riders; set API_URL, needs EVAL_ACTORS_ENABLED=true
 ```
 
-The simulator prints:
-- Orders created & `READY`
-- Offers accepted
-- Active assignments
-- Duplicate assignments (target: `0`)
-- Capacity violations (target: `0`)
+## Feature Status
+
+| Feature | Status |
+| --- | --- |
+| M1 to M6 | Implemented |
+| M7 AI support | Implemented; model tool calling needs `OPENAI_API_KEY`, otherwise template answers |
+| G1 race tests, G2 simulator | Implemented |
+| Batching, rate limiting | Implemented |
+| Surge-aware assignment | Not implemented |
+
+## AI Usage Log
+
+| Tool | Used for |
+| --- | --- |
+| TODO: your tool(s) | TODO: what they produced in the original code |
+| Claude (Anthropic) | Audit of the repo; fixes to offer expiry, outbox, rate limiting, dispatch order, support tool calling, validation; simulator, recovery tests and these docs |
 
 ---
 
