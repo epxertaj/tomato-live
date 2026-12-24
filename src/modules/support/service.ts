@@ -68,30 +68,37 @@ const TOOLS = [
 }));
 
 async function generateModelAnswer(question: string, orderId: string, status: string): Promise<string | null> {
-  if (!env.OPENAI_API_KEY) return null;
+  const gemini = Boolean(env.GEMINI_API_KEY);
+  const apiKey = gemini ? env.GEMINI_API_KEY : env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+  const baseUrl = gemini
+    ? "https://generativelanguage.googleapis.com/v1beta/openai"
+    : env.OPENAI_BASE_URL.replace(/\/$/, "");
+  const model = gemini ? env.GEMINI_MODEL : env.OPENAI_MODEL;
+  const usedTools = new Set<string>();
 
   const messages: ModelMessage[] = [
     {
       role: "system",
       content:
-        "You are Tomato Live support. Call the tools, then answer only from their results. Never invent a status, ETA, location or cause. Answer in 2-4 sentences."
+        "You are Tomato Live support. Call both get_order_snapshot and classify_delay before answering. Use only their results. Never invent a status, ETA, location or cause. Answer in 2-4 sentences."
     },
     { role: "user", content: question }
   ];
 
   try {
-    for (let turn = 0; turn < 3; turn++) {
-      const response = await fetch(`${env.OPENAI_BASE_URL.replace(/\/$/, "")}/chat/completions`, {
+    for (let turn = 0; turn < 4; turn++) {
+      const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
-          model: env.OPENAI_MODEL,
-          temperature: 0,
+          model,
+          ...(!gemini && { temperature: 0 }),
           messages,
           tools: TOOLS,
-          tool_choice: turn === 0 ? "required" : "auto"
+          tool_choice: !gemini && turn === 0 ? "required" : "auto"
         }),
-        signal: AbortSignal.timeout(8000)
+        signal: AbortSignal.timeout(gemini ? 12000 : 8000)
       });
       if (!response.ok) return null;
 
@@ -100,12 +107,19 @@ async function generateModelAnswer(question: string, orderId: string, status: st
       if (!message) return null;
 
       if (!message.tool_calls?.length) {
+        if (!usedTools.has("get_order_snapshot") || !usedTools.has("classify_delay")) {
+          messages.push(message, { role: "user", content: "Call both order tools before answering." });
+          continue;
+        }
         const content = message.content?.trim();
         return content && isGroundedAnswer(content, status) ? content : null;
       }
 
       messages.push(message);
       for (const call of message.tool_calls) {
+        if (call.function.name === "get_order_snapshot" || call.function.name === "classify_delay") {
+          usedTools.add(call.function.name);
+        }
         const result =
           call.function.name === "get_order_snapshot"
             ? await get_order_snapshot(orderId)

@@ -191,8 +191,8 @@ npm run webhook:example -- <ORDER_ID> <AMOUNT> <EVENT_ID>
 - `POST /api/support/ask` authorizes the caller **before** running internal tools:
   - `get_order_snapshot(order_id)`
   - `classify_delay(order_id)` → `payment`, `restaurant_prep`, `rider_search`, `rider_travel`, or `unknown` with timestamp evidence.
-- When `OPENAI_API_KEY` is configured, the model calls those two tools itself; the order ID is bound server-side. An answer naming a different order status is discarded.
-- When `OPENAI_API_KEY` is unset (or the API call fails), a deterministic template answer is built from the exact same tool outputs (`mode: "deterministic_fallback"`).
+- When `GEMINI_API_KEY` is configured, support uses Gemini function calling through its OpenAI-compatible interface. The default model is `gemini-3.5-flash-lite`; set `GEMINI_MODEL` to change it. Gemini takes precedence if both providers are configured.
+- OpenAI remains available through `OPENAI_API_KEY`. When no provider is configured or a model call fails, support returns a template built from the same tool outputs (`mode: "deterministic_fallback"`). Successful model answers require both tools and are checked for inconsistent order status (`mode: "llm"`).
 
 ---
 
@@ -210,7 +210,7 @@ npm run simulator         # 200 orders, 100 moving riders; set API_URL, needs EV
 | Feature | Status |
 | --- | --- |
 | M1 to M6 | Implemented |
-| M7 AI support | Implemented; model tool calling needs `OPENAI_API_KEY`, otherwise template answers |
+| M7 AI support | Implemented; model tool calling needs `GEMINI_API_KEY` or `OPENAI_API_KEY`, otherwise template answers |
 | G1 race tests, G2 simulator | Implemented |
 | Batching, rate limiting | Implemented |
 | Surge-aware assignment | Not implemented |
@@ -221,7 +221,7 @@ npm run simulator         # 200 orders, 100 moving riders; set API_URL, needs EV
 | --- | --- |
 | Gemini | Generated the initial codebase: database schema and migrations, order lifecycle and idempotency, payment webhook verification, rider dispatch and offers, live tracking (SSE), support endpoint, simulator, tests, Docker setup and README |
 | Claude (Anthropic) | Audited the initial code; fixed offer expiry, the outbox relay, nearest-rider dispatch, rate limiting, validation and support tool calling; added menu and ops endpoints, recovery tests, a rewritten simulator and `ARCHITECTURE.md`; updated docs and guided deployment |
-| OpenAI Codex | Updated the simulator with concurrent order processing, progress reporting, request and run time limits, and filtering to orders created by the current run |
+| OpenAI Codex | Updated the simulator with concurrent order processing, progress reporting, request and run time limits, filtering to orders created by the current run, and optional Gemini function calling |
 
 **Verification:** A simulator run against the live deployment (5 riders, 5 orders) delivered all 5 orders, with no duplicate assignments or rider errors.
 

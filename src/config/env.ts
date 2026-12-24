@@ -53,6 +53,8 @@ const envSchema = z.object({
   ETA_MIN_SECONDS: z.coerce.number().int().min(30).max(600).default(60),
   ETA_MAX_SECONDS: z.coerce.number().int().min(600).max(14400).default(7200),
 
+  GEMINI_API_KEY: z.string().optional().default(""),
+  GEMINI_MODEL: z.string().default("gemini-3.5-flash-lite"),
   OPENAI_API_KEY: z.string().optional().default(""),
   OPENAI_BASE_URL: z.string().default("https://api.openai.com/v1"),
   OPENAI_MODEL: z.string().default("gpt-4o-mini"),
