@@ -5,6 +5,7 @@ import { AppError } from "../../common/errors.js";
 import { newId } from "../../common/ids.js";
 import { defaultEtaEstimator } from "../../common/geo.js";
 import { enqueueDispatch } from "../../queues/queues.js";
+import { trackingBus, type TrackingEventMessage } from "../tracking/bus.js";
 import { recordTrackingEvent } from "../orders/service.js";
 import { getRiderCapacityUsageLocked } from "../dispatch/service.js";
 
@@ -82,6 +83,7 @@ export async function upsertRiderLocation(riderId: string, input: LocationPingIn
       [riderId]
     );
 
+    const live: TrackingEventMessage[] = [];
     for (const order of activeOrders.rows) {
       const etaSeconds = defaultEtaEstimator.estimateSeconds({
         orderStatus: order.status,
@@ -93,7 +95,8 @@ export async function upsertRiderLocation(riderId: string, input: LocationPingIn
             : null
       });
 
-      await recordTrackingEvent(client, order.id, "location", {
+      // Published after commit and never stored: ping volume must not grow the database.
+      live.push({ event_id: "", order_id: order.id, event_type: "location", timestamp: new Date().toISOString(), data: {
         rider_id: riderId,
         lat: loc.lat,
         lng: loc.lng,
@@ -101,7 +104,7 @@ export async function upsertRiderLocation(riderId: string, input: LocationPingIn
         speed: loc.speed,
         last_seen_at: loc.last_seen_at,
         eta_seconds: etaSeconds
-      });
+      } });
     }
 
     // Check for waiting READY unassigned orders nearby so a fresh ping can trigger retry
@@ -127,9 +130,14 @@ export async function upsertRiderLocation(riderId: string, input: LocationPingIn
 
     return {
       location: loc,
+      live,
       waitingOrderIds: waitingOrders.rows.map((w) => w.id)
     };
   });
+
+  for (const msg of result.live) {
+    trackingBus.publish(msg).catch(() => {});
+  }
 
   // Best-effort async dispatch trigger outside transaction
   const bucket = Math.floor(Date.now() / 5000);

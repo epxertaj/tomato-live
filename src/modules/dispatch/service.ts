@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { env } from "../../config/env.js";
-import { withTransaction } from "../../db/pool.js";
+import { query, withTransaction } from "../../db/pool.js";
 import { newId } from "../../common/ids.js";
 import { enqueueDispatch, enqueueOfferExpiry } from "../../queues/queues.js";
 import { recordTrackingEvent } from "../orders/service.js";
@@ -69,6 +69,10 @@ export async function getRiderCapacityUsageLocked(
  */
 export async function dispatchOrder(orderId: string, attempt = 1): Promise<DispatchOutcome> {
   const outcome = await withTransaction<DispatchOutcome>(async (client) => {
+    // Dispatchers run one at a time, so waiting on a rider lock cannot deadlock
+    // and a briefly locked nearest rider is never skipped.
+    await client.query("SELECT pg_advisory_xact_lock(727401)");
+
     // 1. Lock order row FIRST
     const orderRes = await client.query<{
       id: string;
@@ -155,7 +159,8 @@ export async function dispatchOrder(orderId: string, attempt = 1): Promise<Dispa
            FROM rider_offers prev
            WHERE prev.order_id = $1
              AND prev.rider_id = r.id
-             AND prev.status IN ('DECLINED', 'EXPIRED')
+             AND (prev.status = 'DECLINED'
+               OR (prev.status = 'EXPIRED' AND prev.responded_at > NOW() - INTERVAL '2 minutes'))
          )
          AND (
            (SELECT COUNT(*) FROM order_assignments oa WHERE oa.rider_id = r.id AND oa.status = 'ACTIVE')
@@ -163,8 +168,17 @@ export async function dispatchOrder(orderId: string, attempt = 1): Promise<Dispa
            (SELECT COUNT(*) FROM rider_offers ro WHERE ro.rider_id = r.id AND ro.status = 'OFFERED' AND ro.expires_at > NOW())
          ) < r.capacity
        ORDER BY
-         same_restaurant_active DESC,
-         ST_Distance(rl.location, rest.location) ASC
+         (SELECT COUNT(*) FROM rider_offers e
+           WHERE e.order_id = $1 AND e.rider_id = r.id AND e.status = 'EXPIRED') ASC,
+         ST_Distance(rl.location, rest.location)
+           - CASE WHEN EXISTS (
+               SELECT 1 FROM order_assignments oa JOIN orders o2 ON o2.id = oa.order_id
+               WHERE oa.rider_id = r.id AND oa.status = 'ACTIVE'
+                 AND o2.status = 'READY' AND o2.restaurant_id = rest.id
+                 AND ($5::double precision IS NULL OR o2.delivery_location IS NULL
+                   OR ST_Distance(o2.delivery_location,
+                        ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography) <= $7)
+             ) THEN 300 ELSE 0 END ASC
        LIMIT 25`,
       [
         orderId,
@@ -188,7 +202,7 @@ export async function dispatchOrder(orderId: string, attempt = 1): Promise<Dispa
         `SELECT id, capacity, is_active, is_suspended
          FROM riders
          WHERE id = $1
-         FOR UPDATE SKIP LOCKED`,
+         FOR UPDATE`,
         [candidate.rider_id]
       );
 
@@ -366,4 +380,25 @@ export async function expireOffer(offerId: string, orderId: string): Promise<{ e
   }
 
   return { expired: result.expired };
+}
+
+export async function sweepDispatch(): Promise<void> {
+  const stale = await query<{ id: string; order_id: string }>(
+    `SELECT id, order_id FROM rider_offers
+     WHERE status = 'OFFERED' AND expires_at <= NOW() LIMIT 100`
+  );
+  for (const offer of stale.rows) await expireOffer(offer.id, offer.order_id);
+
+  const waiting = await query<{ id: string }>(
+    `SELECT o.id FROM orders o
+     WHERE o.status = 'READY' AND o.assigned_rider_id IS NULL
+       AND o.updated_at < NOW() - INTERVAL '10 seconds'
+       AND NOT EXISTS (SELECT 1 FROM rider_offers ro WHERE ro.order_id = o.id AND ro.status = 'OFFERED')
+     ORDER BY o.updated_at LIMIT 100`
+  );
+  for (const order of waiting.rows) {
+    await enqueueDispatch(order.id, { reason: "sweep", jobIdSuffix: "sweep" });
+  }
+
+  await query(`DELETE FROM outbox_events WHERE published_at < NOW() - INTERVAL '1 hour'`);
 }

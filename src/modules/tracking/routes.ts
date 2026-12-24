@@ -4,7 +4,7 @@ import { query } from "../../db/pool.js";
 import { getAuthUser, requireAuth } from "../../common/auth.js";
 import { uuidSchema } from "../../common/ids.js";
 import { assertOrderAccess, getOrderSnapshotInternal } from "../orders/service.js";
-import { trackingBus } from "./bus.js";
+import { trackingBus, type TrackingEventMessage } from "./bus.js";
 
 function writeSseEvent(
   res: NodeJS.WritableStream,
@@ -34,6 +34,14 @@ export async function trackingRoutes(app: FastifyInstance): Promise<void> {
       const user = getAuthUser(request);
 
       await assertOrderAccess(orderId, user);
+
+      // Subscribe before reading state and buffer, so no event falls in between.
+      const buffered: TrackingEventMessage[] = [];
+      let deliver = (msg: TrackingEventMessage): void => {
+        buffered.push(msg);
+      };
+      const unsubscribe = await trackingBus.subscribe(orderId, (msg) => deliver(msg));
+      request.raw.on("close", () => void unsubscribe());
       const snapshot = await getOrderSnapshotInternal(orderId);
 
       // Determine latest persisted event ID for snapshot & reconnect replay
@@ -87,6 +95,7 @@ export async function trackingRoutes(app: FastifyInstance): Promise<void> {
           [orderId, lastSeenId]
         );
         for (const row of missedRes.rows) {
+          if (user.role === "customer" && row.event_type === "offer") continue;
           writeSseEvent(raw, {
             id: row.id,
             event: row.event_type,
@@ -99,18 +108,17 @@ export async function trackingRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
-      const unsubscribe = await trackingBus.subscribe(orderId, (msg) => {
+      deliver = (msg) => {
         if (raw.writableEnded) return;
+        // Offer events name candidate riders; customers do not get them.
+        if (user.role === "customer" && msg.event_type === "offer") return;
         writeSseEvent(raw, {
           id: msg.event_id,
           event: msg.event_type,
-          data: {
-            ...msg.data,
-            order_id: msg.order_id,
-            timestamp: msg.timestamp
-          }
+          data: { ...msg.data, order_id: msg.order_id, timestamp: msg.timestamp }
         });
-      });
+      };
+      for (const msg of buffered) deliver(msg);
 
       const heartbeatTimer = setInterval(() => {
         if (raw.writableEnded) return;

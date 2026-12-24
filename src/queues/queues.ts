@@ -18,16 +18,16 @@ const queueConnection = createRedisClient("bullmq-producer");
 export const dispatchQueue = new Queue<DispatchJobData>(env.DISPATCH_QUEUE_NAME, {
   connection: queueConnection,
   defaultJobOptions: {
-    removeOnComplete: 500,
-    removeOnFail: 1000
+    removeOnComplete: true,
+    removeOnFail: true
   }
 });
 
 export const offerExpiryQueue = new Queue<OfferExpiryJobData>(env.OFFER_EXPIRY_QUEUE_NAME, {
   connection: queueConnection,
   defaultJobOptions: {
-    removeOnComplete: 500,
-    removeOnFail: 1000
+    removeOnComplete: true,
+    removeOnFail: true
   }
 });
 
@@ -39,7 +39,7 @@ export async function enqueueDispatch(
   const delay = opts.delayMs ?? 0;
   // Deterministic job ID prevents duplicate queued work while keeping retries distinct
   const suffix = opts.jobIdSuffix ?? `a${attempt}`;
-  const jobId = `dispatch:${orderId}:${suffix}`;
+  const jobId = `dispatch-${orderId}-${suffix}`;
   const job = await dispatchQueue.add(
     "dispatch-order",
     { orderId, attempt, reason: opts.reason },
@@ -52,7 +52,7 @@ export async function enqueueDispatch(
 }
 
 export async function enqueueOfferExpiry(offerId: string, orderId: string, delayMs: number): Promise<string> {
-  const jobId = `expire:${offerId}`;
+  const jobId = `expire-${offerId}`;
   const job = await offerExpiryQueue.add(
     "expire-offer",
     { offerId, orderId },

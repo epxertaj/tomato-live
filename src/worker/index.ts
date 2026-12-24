@@ -1,3 +1,4 @@
+import { isIdle } from "../common/activity.js";
 import pino from "pino";
 import { Worker } from "bullmq";
 import { env } from "../config/env.js";
@@ -11,7 +12,7 @@ import {
   type DispatchJobData,
   type OfferExpiryJobData
 } from "../queues/queues.js";
-import { dispatchOrder, expireOffer } from "../modules/dispatch/service.js";
+import { dispatchOrder, expireOffer, sweepDispatch } from "../modules/dispatch/service.js";
 import { trackingBus, type TrackingEventMessage } from "../modules/tracking/bus.js";
 
 const logger = pino({ ...loggerOptions, base: { service: "tomato-live-worker" } });
@@ -30,7 +31,7 @@ async function processOutboxBatch(): Promise<number> {
       `SELECT id::text, event_type, aggregate_type, aggregate_id, payload
        FROM outbox_events
        WHERE published_at IS NULL
-       ORDER BY id ASC
+       ORDER BY attempts ASC, id ASC
        LIMIT $1
        FOR UPDATE SKIP LOCKED`,
       [env.OUTBOX_BATCH_SIZE]
@@ -125,7 +126,7 @@ async function startWorker(): Promise<void> {
   let stopping = false;
   let polling = false;
   const pollTimer = setInterval(async () => {
-    if (stopping || polling) return;
+    if (stopping || polling || isIdle()) return;
     polling = true;
     try {
       let processed = 0;
@@ -138,6 +139,20 @@ async function startWorker(): Promise<void> {
       polling = false;
     }
   }, env.OUTBOX_POLL_INTERVAL_MS);
+
+  // Safety net: recovers lost expiry jobs and orders whose retries ran out.
+  let sweeping = false;
+  const sweepTimer = setInterval(async () => {
+    if (stopping || sweeping || isIdle()) return;
+    sweeping = true;
+    try {
+      await sweepDispatch();
+    } catch (err) {
+      logger.error({ err: err instanceof Error ? err.message : String(err) }, "Sweep error");
+    } finally {
+      sweeping = false;
+    }
+  }, 5000);
 
   logger.info(
     {
@@ -153,6 +168,7 @@ async function startWorker(): Promise<void> {
     stopping = true;
     logger.info({ signal }, "Shutting down worker...");
     clearInterval(pollTimer);
+    clearInterval(sweepTimer);
     await Promise.allSettled([dispatchWorker.close(), expiryWorker.close()]);
     dispatchConn.disconnect();
     expiryConn.disconnect();

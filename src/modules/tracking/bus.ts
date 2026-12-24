@@ -46,12 +46,8 @@ export class TrackingBus {
     this.ensureClients();
     const channel = orderChannel(message.order_id);
     const serialized = JSON.stringify(message);
-    try {
-      await this.pubClient?.publish(channel, serialized);
-    } catch {
-      // Fallback to in-process emitter if Redis publish fails momentarily
-      this.emitter.emit(channel, message);
-    }
+    // Errors propagate so the outbox relay retries.
+    await this.pubClient?.publish(channel, serialized);
   }
 
   async subscribe(orderId: string, handler: (msg: TrackingEventMessage) => void): Promise<() => Promise<void>> {
