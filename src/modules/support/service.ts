@@ -67,7 +67,9 @@ const TOOLS = [
   function: { name, description, parameters: { type: "object", properties: {} } }
 }));
 
-async function generateModelAnswer(question: string, orderId: string, status: string): Promise<string | null> {
+type SupportFocus = "location" | "delay" | "both";
+
+async function generateModelFocus(question: string, orderId: string): Promise<SupportFocus | null> {
   const gemini = Boolean(env.GEMINI_API_KEY);
   const apiKey = gemini ? env.GEMINI_API_KEY : env.OPENAI_API_KEY;
   if (!apiKey) return null;
@@ -81,7 +83,7 @@ async function generateModelAnswer(question: string, orderId: string, status: st
     {
       role: "system",
       content:
-        "You are Tomato Live support. Call both get_order_snapshot and classify_delay before answering. Use only their results. Never invent a status, ETA, location or cause. Answer in 2-4 sentences."
+        'You are Tomato Live support. Call both get_order_snapshot and classify_delay. Then return only JSON with a focus field: {"focus":"location"}, {"focus":"delay"}, or {"focus":"both"}. Choose the focus that answers the customer question.'
     },
     { role: "user", content: question }
   ];
@@ -112,7 +114,11 @@ async function generateModelAnswer(question: string, orderId: string, status: st
           continue;
         }
         const content = message.content?.trim();
-        return content && isGroundedAnswer(content, status) ? content : null;
+        if (!content) return null;
+        const parsed = JSON.parse(content) as { focus?: unknown };
+        return parsed.focus === "location" || parsed.focus === "delay" || parsed.focus === "both"
+          ? parsed.focus
+          : null;
       }
 
       messages.push(message);
@@ -149,14 +155,18 @@ export async function answerSupportQuestion(params: {
     classify_delay(params.orderId)
   ]);
 
-  // 3. Pass only tool results to model; deterministic fallback when no API key is set
-  const llmAnswer = await generateModelAnswer(params.question, snapshot.id, snapshot.status);
-  const answer = llmAnswer ?? buildDeterministicAnswer(params.question, snapshot, delay);
+  // 3. Let the model select the focus after tool calls. Render facts from the
+  // snapshot and delay results so model prose cannot invent an ETA or cause.
+  const modelFocus = await generateModelFocus(params.question, snapshot.id);
+  const answerQuestion = modelFocus === "delay" || modelFocus === "both"
+    ? `${params.question} why is it late`
+    : params.question;
+  const answer = buildDeterministicAnswer(answerQuestion, snapshot, delay);
 
   return {
     order_id: snapshot.id,
     answer,
-    mode: llmAnswer ? "llm" : "deterministic_fallback",
+    mode: modelFocus ? "llm" : "deterministic_fallback",
     delay_reason: delay.reason,
     is_delayed: delay.is_delayed,
     evidence: delay.evidence,

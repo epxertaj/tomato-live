@@ -192,7 +192,7 @@ npm run webhook:example -- <ORDER_ID> <AMOUNT> <EVENT_ID>
   - `get_order_snapshot(order_id)`
   - `classify_delay(order_id)` → `payment`, `restaurant_prep`, `rider_search`, `rider_travel`, or `unknown` with timestamp evidence.
 - When `GEMINI_API_KEY` is configured, support uses Gemini function calling through its OpenAI-compatible interface. The default model is `gemini-3.5-flash-lite`; set `GEMINI_MODEL` to change it. Gemini takes precedence if both providers are configured.
-- OpenAI remains available through `OPENAI_API_KEY`. When no provider is configured or a model call fails, support returns a template built from the same tool outputs (`mode: "deterministic_fallback"`). Successful model answers require both tools and are checked for inconsistent order status (`mode: "llm"`).
+- OpenAI remains available through `OPENAI_API_KEY`. When no provider is configured or a model call fails, support returns a template built from the same tool outputs (`mode: "deterministic_fallback"`). For `mode: "llm"`, the model must call both tools and select the answer focus. Customer-facing facts and ETA are rendered from the order snapshot and delay results.
 
 ---
 
