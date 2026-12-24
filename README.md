@@ -221,8 +221,11 @@ npm run simulator         # 200 orders, 100 moving riders; set API_URL, needs EV
 | --- | --- |
 | Gemini | Generated the initial codebase: database schema and migrations, order lifecycle and idempotency, payment webhook verification, rider dispatch and offers, live tracking (SSE), support endpoint, simulator, tests, Docker setup and README |
 | Claude (Anthropic) | Audited the initial code; fixed offer expiry, the outbox relay, nearest-rider dispatch, rate limiting, validation and support tool calling; added menu and ops endpoints, recovery tests, a rewritten simulator and `ARCHITECTURE.md`; updated docs and guided deployment |
+| OpenAI Codex | Updated the simulator with concurrent order processing, progress reporting, request and run time limits, and filtering to orders created by the current run |
 
 **Verification:** A simulator run against the live deployment (5 riders, 5 orders) delivered all 5 orders, with no duplicate assignments or rider errors.
+
+**Load verification:** The reported 100-rider, 300-order run delivered all 300 orders in 93 seconds with zero duplicate assignments, rider errors, or order errors.
 ---
 
 ## Troubleshooting
