@@ -219,9 +219,10 @@ npm run simulator         # 200 orders, 100 moving riders; set API_URL, needs EV
 
 | Tool | Used for |
 | --- | --- |
-| TODO: your tool(s) | TODO: what they produced in the original code |
-| Claude (Anthropic) | Audit of the repo; fixes to offer expiry, outbox, rate limiting, dispatch order, support tool calling, validation; simulator, recovery tests and these docs |
+| Gemini | Generated the initial codebase: database schema and migrations, order lifecycle and idempotency, payment webhook verification, rider dispatch and offers, live tracking (SSE), support endpoint, simulator, tests, Docker setup and README |
+| Claude (Anthropic) | Audited the initial code; fixed offer expiry, the outbox relay, nearest-rider dispatch, rate limiting, validation and support tool calling; added menu and ops endpoints, recovery tests, a rewritten simulator and `ARCHITECTURE.md`; updated docs and guided deployment |
 
+**Verification:** A simulator run against the live deployment (5 riders, 5 orders) delivered all 5 orders, with no duplicate assignments or rider errors.
 ---
 
 ## Troubleshooting
