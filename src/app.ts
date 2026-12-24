@@ -7,6 +7,10 @@ import swaggerUi from "@fastify/swagger-ui";
 import { env } from "./config/env.js";
 import { loggerOptions } from "./common/logger.js";
 import { buildErrorEnvelope, registerErrorHandler } from "./common/errors.js";
+import { verifyAccessToken } from "./common/auth.js";
+import { restaurantRoutes } from "./modules/restaurants/routes.js";
+import { opsRoutes } from "./modules/support/ops.js";
+import { markActivity } from "./common/activity.js";
 import { newId } from "./common/ids.js";
 import { healthRoutes } from "./modules/health/routes.js";
 import { authRoutes } from "./modules/auth/routes.js";
@@ -26,10 +30,11 @@ declare module "fastify" {
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
     logger: loggerOptions,
-    trustProxy: env.TRUST_PROXY,
+    trustProxy: env.TRUST_PROXY as boolean,
     ajv: {
       customOptions: {
-        strict: false
+        strict: false,
+        coerceTypes: false
       }
     },
     genReqId: (req) => {
@@ -66,6 +71,18 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(rateLimit, {
     max: env.RATE_LIMIT_MAX,
     timeWindow: env.RATE_LIMIT_WINDOW,
+    // One bucket per verified actor; anonymous or forged tokens share the IP bucket.
+    keyGenerator: (req) => {
+      const header = req.headers.authorization;
+      if (header?.startsWith("Bearer ")) {
+        try {
+          return `actor:${verifyAccessToken(header.slice(7).trim()).sub}`;
+        } catch {
+          return req.ip;
+        }
+      }
+      return req.ip;
+    },
     allowList: (req) => req.url.startsWith("/health") || req.url.startsWith("/ready") || req.url.startsWith("/docs")
   });
 
@@ -108,6 +125,8 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
+  app.addHook("onRequest", async (request) => markActivity(request.url));
+
   // Echo request ID on every response
   app.addHook("onSend", async (request, reply, payload) => {
     reply.header("X-Request-Id", request.id);
@@ -130,6 +149,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(trackingRoutes);
   await app.register(supportRoutes);
   await app.register(evalRoutes);
+  await app.register(restaurantRoutes);
+  await app.register(opsRoutes);
 
   return app;
 }

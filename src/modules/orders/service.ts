@@ -5,7 +5,7 @@ import { query, withTransaction } from "../../db/pool.js";
 import type { AuthUser } from "../../common/auth.js";
 import { AppError } from "../../common/errors.js";
 import { newId } from "../../common/ids.js";
-import { defaultEtaEstimator } from "../../common/geo.js";
+import { defaultEtaEstimator, haversineMeters } from "../../common/geo.js";
 import { assertValidTransition, type OrderStatus, type PaymentStatus } from "./state-machine.js";
 
 export interface CreateOrderItemInput {
@@ -373,8 +373,10 @@ export async function getOrderSnapshotInternal(orderId: string) {
   }
 
   const row = res.rows[0];
+  // Customers must not keep seeing a rider after the order has ended.
+  const finished = row.status === "DELIVERED" || row.status === "CANCELLED";
   const riderLocation =
-    row.rider_lat !== null && row.rider_lng !== null
+    !finished && row.rider_lat !== null && row.rider_lng !== null
       ? {
           lat: row.rider_lat,
           lng: row.rider_lng,
@@ -384,7 +386,7 @@ export async function getOrderSnapshotInternal(orderId: string) {
         }
       : null;
 
-  const etaSeconds = defaultEtaEstimator.estimateSeconds({
+  let etaSeconds = defaultEtaEstimator.estimateSeconds({
     orderStatus: row.status,
     riderLocation: riderLocation ? { lat: riderLocation.lat, lng: riderLocation.lng } : null,
     restaurantLocation: { lat: row.restaurant_lat, lng: row.restaurant_lng },
@@ -393,6 +395,18 @@ export async function getOrderSnapshotInternal(orderId: string) {
         ? { lat: row.delivery_lat, lng: row.delivery_lng }
         : null
   });
+
+  // No rider yet: estimate remaining preparation plus restaurant-to-customer travel.
+  if (etaSeconds === null && !finished && row.status !== "PICKED_UP" && row.delivery_lat !== null && row.delivery_lng !== null) {
+    const elapsed = (Date.now() - new Date(row.placed_at).getTime()) / 1000;
+    const travel =
+      (haversineMeters(
+        { lat: row.restaurant_lat, lng: row.restaurant_lng },
+        { lat: row.delivery_lat, lng: row.delivery_lng }
+      ) * env.ETA_ROAD_FACTOR) / (env.ETA_AVERAGE_SPEED_KMH / 3.6);
+    const prep = row.status === "READY" ? 0 : Math.max(120, 900 - elapsed);
+    etaSeconds = Math.round(prep + travel + 300);
+  }
 
   const [itemsRes, historyRes] = await Promise.all([
     query(

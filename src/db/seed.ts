@@ -17,6 +17,9 @@ export const SEED_IDS = {
 } as const;
 
 export async function runSeed(): Promise<void> {
+  if (env.NODE_ENV === "production" && env.BOOTSTRAP_ADMIN_PASSWORD === "change-me-local-admin") {
+    throw new Error("Set BOOTSTRAP_ADMIN_PASSWORD in production");
+  }
   const adminHash = await bcrypt.hash(env.BOOTSTRAP_ADMIN_PASSWORD, 10);
   const demoHash = await bcrypt.hash("demo-pass-1234", 10);
 

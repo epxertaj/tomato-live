@@ -8,8 +8,8 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   TRUST_PROXY: z
     .string()
-    .default("true")
-    .transform((v) => v === "true" || v === "1"),
+    .default("1")
+    .transform((v) => (/^\d+$/.test(v) ? Number(v) : v === "true") as boolean | number),
 
   DATABASE_URL: z.string().default("postgres://tomato:tomato@localhost:5432/tomato_live"),
   DB_POOL_MAX: z.coerce.number().int().min(2).max(100).default(20),
@@ -57,9 +57,13 @@ const envSchema = z.object({
   OPENAI_BASE_URL: z.string().default("https://api.openai.com/v1"),
   OPENAI_MODEL: z.string().default("gpt-4o-mini"),
 
-  RATE_LIMIT_MAX: z.coerce.number().int().min(10).max(10000).default(120),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(10).max(10000).default(1200),
   RATE_LIMIT_WINDOW: z.string().default("1 minute")
 });
 
 export type Env = z.infer<typeof envSchema>;
 export const env: Env = envSchema.parse(process.env);
+
+if (env.NODE_ENV === "production" && env.JWT_SECRET.startsWith("dev-only")) {
+  throw new Error("Set JWT_SECRET to a private random value in production");
+}

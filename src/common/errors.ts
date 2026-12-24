@@ -78,6 +78,11 @@ export function registerErrorHandler(error: unknown, request: FastifyRequest, re
   }
 
   const fastifyErr = error as { statusCode?: number; code?: string; message?: string; validation?: unknown };
+  if (fastifyErr?.code === "23505") {
+    reply.code(409).send(buildErrorEnvelope("CONFLICT", "Resource already exists", request.id, null));
+    return;
+  }
+
   if (fastifyErr?.validation) {
     reply
       .code(400)

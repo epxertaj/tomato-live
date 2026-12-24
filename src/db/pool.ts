@@ -8,6 +8,9 @@ export const pool = new Pool({
   connectionTimeoutMillis: 5_000
 });
 
+// Serverless Postgres can drop idle connections; without a listener that would crash the process.
+pool.on("error", (err) => console.error("Idle database connection error:", err.message));
+
 export async function query<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params?: unknown[]
