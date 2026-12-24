@@ -10,6 +10,7 @@
     "dev": "tsx watch src/server.ts",
     "dev:worker": "tsx watch src/worker/index.ts",
     "start": "node dist/server.js",
+    "start:all": "node dist/db/migrate.js && node dist/db/seed.js && node dist/all.js",
     "worker": "node dist/worker/index.js",
     "migrate": "node dist/db/migrate.js",
     "migrate:dev": "tsx src/db/migrate.ts",
@@ -18,8 +19,8 @@
     "simulator": "tsx scripts/simulator.ts",
     "webhook:example": "tsx scripts/webhook-example.ts",
     "test": "node --import tsx --test tests/unit/*.test.ts",
-    "test:integration": "node --import tsx --test tests/integration/*.test.ts",
-    "test:all": "node --import tsx --test tests/unit/*.test.ts tests/integration/*.test.ts"
+    "test:integration": "node --import tsx --test --test-concurrency=1 --test-force-exit tests/integration/*.test.ts",
+    "test:all": "node --import tsx --test --test-concurrency=1 --test-force-exit tests/unit/*.test.ts tests/integration/*.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",
