@@ -141,6 +141,8 @@ export async function buildApp(): Promise<FastifyInstance> {
       .send(buildErrorEnvelope("NOT_FOUND", `Route ${request.method} ${request.url} not found`, request.id));
   });
 
+  app.get("/", { schema: { hide: true } }, async (_request, reply) => reply.redirect("/docs"));
+
   await app.register(healthRoutes);
   await app.register(authRoutes);
   await app.register(orderRoutes);
