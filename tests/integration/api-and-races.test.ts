@@ -192,12 +192,31 @@ describe("Integration: API, webhooks, idempotency, access control, dispatch race
   });
 
   it("prevents duplicate offers, duplicate assignments, and capacity overruns under concurrent dispatch/accept", async () => {
+    // Isolate this race from previous runs that may occupy the demo rider.
+    const ownerUser = newId();
+    const riderUser = newId();
+    const raceRestaurant = newId();
+    const raceMenu = newId();
+    const raceRider = newId();
+    const lat = -40 + Math.random();
+    const lng = 10 + Math.random();
+    await query(`INSERT INTO users (id, role) VALUES ($1, 'restaurant'), ($2, 'rider')`, [ownerUser, riderUser]);
+    await query(`INSERT INTO restaurants (id, owner_user_id, name, lat, lng, location, is_open)
+      VALUES ($1, $2, 'Race test kitchen', $3, $4,
+        ST_SetSRID(ST_MakePoint($4::double precision, $3::double precision), 4326)::geography, TRUE)`,
+      [raceRestaurant, ownerUser, lat, lng]);
+    await query(`INSERT INTO menu_items (id, restaurant_id, name, unit_price, currency, is_available)
+      VALUES ($1, $2, 'Race test item', 100, 'INR', TRUE)`, [raceMenu, raceRestaurant]);
+    await query(`INSERT INTO riders (id, user_id, capacity, is_active, is_suspended)
+      VALUES ($1, $2, 2, TRUE, FALSE)`, [raceRider, riderUser]);
+    const raceRestaurantToken = signAccessToken({ sub: ownerUser, user_id: ownerUser, role: "restaurant", restaurant_id: raceRestaurant });
+    const raceRiderToken = signAccessToken({ sub: raceRider, user_id: riderUser, role: "rider", rider_id: raceRider });
     // Ensure demo rider is fresh near restaurant
     await app.inject({
       method: "POST",
-      url: `/api/riders/${SEED_IDS.rider}/location`,
-      headers: { authorization: `Bearer ${riderToken}` },
-      payload: { lat: 12.9718, lng: 77.6414, heading: 90, speed: 5 }
+      url: `/api/riders/${raceRider}/location`,
+      headers: { authorization: `Bearer ${raceRiderToken}` },
+      payload: { lat, lng, heading: 90, speed: 5 }
     });
 
     // Create, pay, accept, mark READY
@@ -206,8 +225,8 @@ describe("Integration: API, webhooks, idempotency, access control, dispatch race
       url: "/api/orders",
       headers: { authorization: `Bearer ${customerToken}`, "idempotency-key": `idem-race-${newId()}` },
       payload: {
-        restaurant_id: SEED_IDS.restaurant,
-        items: [{ menu_item_id: SEED_IDS.menuMargherita, quantity: 1 }],
+        restaurant_id: raceRestaurant,
+        items: [{ menu_item_id: raceMenu, quantity: 1 }],
         delivery_location: { lat: 12.976, lng: 77.646 }
       }
     });
@@ -232,13 +251,13 @@ describe("Integration: API, webhooks, idempotency, access control, dispatch race
     await app.inject({
       method: "POST",
       url: `/api/orders/${order.id}/status`,
-      headers: { authorization: `Bearer ${restaurantToken}` },
+      headers: { authorization: `Bearer ${raceRestaurantToken}` },
       payload: { status: "ACCEPTED" }
     });
     await app.inject({
       method: "POST",
       url: `/api/orders/${order.id}/status`,
-      headers: { authorization: `Bearer ${restaurantToken}` },
+      headers: { authorization: `Bearer ${raceRestaurantToken}` },
       payload: { status: "READY" }
     });
 
@@ -261,7 +280,7 @@ describe("Integration: API, webhooks, idempotency, access control, dispatch race
     const offersRes = await app.inject({
       method: "GET",
       url: `/api/riders/${riderId}/offers`,
-      headers: { authorization: `Bearer ${riderToken}` }
+      headers: { authorization: `Bearer ${raceRiderToken}` }
     });
     assert.equal(offersRes.statusCode, 200);
     const offersBody = offersRes.json();
@@ -272,17 +291,17 @@ describe("Integration: API, webhooks, idempotency, access control, dispatch race
       app.inject({
         method: "POST",
         url: `/api/riders/${riderId}/offers/${offerId}/accept`,
-        headers: { authorization: `Bearer ${riderToken}` }
+        headers: { authorization: `Bearer ${raceRiderToken}` }
       }),
       app.inject({
         method: "POST",
         url: `/api/riders/${riderId}/offers/${offerId}/accept`,
-        headers: { authorization: `Bearer ${riderToken}` }
+        headers: { authorization: `Bearer ${raceRiderToken}` }
       }),
       app.inject({
         method: "POST",
         url: `/api/riders/${riderId}/offers/${offerId}/accept`,
-        headers: { authorization: `Bearer ${riderToken}` }
+        headers: { authorization: `Bearer ${raceRiderToken}` }
       })
     ]);
 
